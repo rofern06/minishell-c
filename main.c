@@ -7,6 +7,7 @@
  *   - parses arguments, honouring simple 'single' and "double" quotes
  *   - builtins: cd, pwd, echo, help, history, exit
  *   - in-memory history: `history` lists it, `!!` repeats the last line
+ *   - expansion of $VAR and $? (not inside 'single quotes')
  *   - external commands run with fork() + execvp() + waitpid()
  *   - redirections:  > file   (stdout to file)   and   < file (stdin from file)
  *
@@ -28,6 +29,7 @@
 #define MAX_ARGS     64   /* max arguments per command     */
 #define MAX_HISTORY  100  /* lines kept in memory          */
 
+static int last_status = 0; /* exit status of the last command ($?) */
 static char *history[MAX_HISTORY];
 static int history_count = 0;
 
@@ -48,6 +50,46 @@ typedef struct {
     char *in_file;    /* file after '<', or NULL */
     char *out_file;   /* file after '>', or NULL */
 } Command;
+
+
+/* Append the expansion of a $-reference at *pp (which points at '$')
+ * to buf, advancing *pp past it. Handles $VAR, ${VAR} and $?. */
+static size_t append_expansion(const char **pp, char *buf, size_t len, size_t cap)
+{
+    const char *p = *pp + 1;
+    char name[128];
+    const char *value = "";
+
+    if (*p == '?') {
+        snprintf(name, sizeof name, "%d", last_status);
+        value = name;
+        p++;
+    } else {
+        int braced = (*p == '{');
+        if (braced)
+            p++;
+        size_t i = 0;
+        while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+               (*p >= '0' && *p <= '9') || *p == '_') {
+            if (i < sizeof name - 1)
+                name[i++] = *p;
+            p++;
+        }
+        name[i] = '\0';
+        if (braced && *p == '}')
+            p++;
+        if (i > 0) {
+            const char *env = getenv(name);
+            value = env != NULL ? env : "";
+        } else {
+            value = "$"; /* a lone $ stays literal */
+        }
+    }
+    for (size_t i = 0; value[i] != '\0' && len < cap - 1; i++)
+        buf[len++] = value[i];
+    *pp = p;
+    return len;
+}
 
 /*
  * Split a line into tokens. Whitespace separates tokens, but text inside
@@ -83,9 +125,13 @@ static int tokenize(const char *line, char **tokens, int max_tokens)
             if (*p == '\'' || *p == '"') {
                 char quote = *p++;
                 while (*p && *p != quote) {
-                    if (len < sizeof buf - 1)
-                        buf[len++] = *p;
-                    p++;
+                    if (quote == '"' && *p == '$') {
+                        len = append_expansion(&p, buf, len, sizeof buf);
+                    } else {
+                        if (len < sizeof buf - 1)
+                            buf[len++] = *p;
+                        p++;
+                    }
                 }
                 if (*p == '\0') {
                     for (int i = 0; i < n; i++)
@@ -93,6 +139,8 @@ static int tokenize(const char *line, char **tokens, int max_tokens)
                     return -1; /* unterminated quote */
                 }
                 p++; /* skip closing quote */
+            } else if (*p == '$') {
+                len = append_expansion(&p, buf, len, sizeof buf);
             } else {
                 if (len < sizeof buf - 1)
                     buf[len++] = *p;
@@ -158,8 +206,12 @@ static int run_builtin(Command *cmd, int *should_exit)
     }
     if (strcmp(cmd->argv[0], "cd") == 0) {
         const char *dir = cmd->argc > 1 ? cmd->argv[1] : getenv("HOME");
-        if (dir == NULL || chdir(dir) != 0)
+        if (dir == NULL || chdir(dir) != 0) {
             perror("cd");
+            last_status = 1;
+        } else {
+            last_status = 0;
+        }
         return 1;
     }
     if (strcmp(cmd->argv[0], "echo") == 0) {
@@ -177,6 +229,7 @@ static int run_builtin(Command *cmd, int *should_exit)
         if (newline)
             putchar('\n');
         fflush(stdout);
+        last_status = 0;
         return 1;
     }
     if (strcmp(cmd->argv[0], "help") == 0) {
@@ -188,19 +241,24 @@ static int run_builtin(Command *cmd, int *should_exit)
                "  help         show this list\n"
                "  exit         leave the shell\n"
                "Anything else runs as an external command via PATH.\n");
+        last_status = 0;
         return 1;
     }
     if (strcmp(cmd->argv[0], "history") == 0) {
         for (int i = 0; i < history_count; i++)
             printf("%4d  %s\n", i + 1, history[i]);
+        last_status = 0;
         return 1;
     }
     if (strcmp(cmd->argv[0], "pwd") == 0) {
         char cwd[4096];
-        if (getcwd(cwd, sizeof cwd) != NULL)
+        if (getcwd(cwd, sizeof cwd) != NULL) {
             printf("%s\n", cwd);
-        else
+            last_status = 0;
+        } else {
             perror("pwd");
+            last_status = 1;
+        }
         return 1;
     }
     return 0;
@@ -283,6 +341,9 @@ static void run_pipeline(Command *cmds, int ncmd)
         int status;
         while (waitpid(pids[i], &status, 0) < 0)
             ; /* retry if interrupted by a signal */
+        if (i == ncmd - 1) /* $? is the last command's status */
+            last_status = WIFEXITED(status) ? WEXITSTATUS(status)
+                                            : 128 + WTERMSIG(status);
     }
 }
 
@@ -324,6 +385,7 @@ int main(void)
                                (int)(sizeof tokens / sizeof tokens[0]));
         if (ntokens < 0) {
             fprintf(stderr, "minishell: unterminated quote\n");
+            last_status = 2;
             continue;
         }
         if (ntokens == 0) /* empty line */
@@ -333,6 +395,7 @@ int main(void)
         int ncmd = parse(tokens, ntokens, cmds);
         if (ncmd < 0) {
             fprintf(stderr, "minishell: syntax error\n");
+            last_status = 2;
             for (int i = 0; i < ntokens; i++)
                 free(tokens[i]);
             continue;

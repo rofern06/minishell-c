@@ -12,6 +12,8 @@ parsing it, and running programs with `fork`, `execvp` and `waitpid`.
 - Builtins: `cd`, `pwd`, `echo` (with `-n`), `help`, `history`, `exit`.
 - In-memory command history (last 100 lines): `history` lists it and
   `!!` repeats the previous command.
+- Variable expansion: `$HOME`, `${HOME}` and `$?` (exit status of the
+  last command). No expansion inside `'single quotes'`, like bash.
 - External commands found through `PATH` (`execvp`).
 - Pipelines: `cmd1 | cmd2 | cmd3`.
 - Redirections: `cmd > file` and `cmd < file` (they also work glued to a
@@ -50,6 +52,11 @@ minishell$ !!
    1  echo hello world
    2  history
    3  history
+minishell$ echo $HOME
+/home/you
+minishell$ false
+minishell$ echo $?
+1
 minishell$ cd /tmp
 minishell$ pwd
 /tmp
@@ -73,7 +80,7 @@ minishell$ exit
 This is a study project, not a replacement for bash:
 
 - No `&&`, `||`, `;`, background jobs (`&`), or job control.
-- No variable expansion (`$HOME`), globbing (`*.c`), or `~` expansion.
+- No globbing (`*.c`) or `~` expansion.
 - No append redirection (`>>`) or stderr redirection (`2>`).
 - History is in memory only (not saved to a file); no line editing
   or tab completion.
