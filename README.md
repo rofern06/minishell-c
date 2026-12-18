@@ -9,7 +9,9 @@ parsing it, and running programs with `fork`, `execvp` and `waitpid`.
 - Prompt and line reading with `getline()` (works interactively and with
   piped input).
 - Argument parsing with basic `'single'` and `"double"` quotes.
-- Builtins: `cd`, `pwd`, `echo` (with `-n`), `help`, `exit`.
+- Builtins: `cd`, `pwd`, `echo` (with `-n`), `help`, `history`, `exit`.
+- In-memory command history (last 100 lines): `history` lists it and
+  `!!` repeats the previous command.
 - External commands found through `PATH` (`execvp`).
 - Pipelines: `cmd1 | cmd2 | cmd3`.
 - Redirections: `cmd > file` and `cmd < file` (they also work glued to a
@@ -41,6 +43,13 @@ minishell$ help
 Builtins:
   cd [dir]     change directory (default: $HOME)
   ...
+minishell$ history
+   1  echo hello world
+   2  history
+minishell$ !!
+   1  echo hello world
+   2  history
+   3  history
 minishell$ cd /tmp
 minishell$ pwd
 /tmp
@@ -66,6 +75,7 @@ This is a study project, not a replacement for bash:
 - No `&&`, `||`, `;`, background jobs (`&`), or job control.
 - No variable expansion (`$HOME`), globbing (`*.c`), or `~` expansion.
 - No append redirection (`>>`) or stderr redirection (`2>`).
-- No command history, line editing, or tab completion.
+- History is in memory only (not saved to a file); no line editing
+  or tab completion.
 - Builtins do not run inside pipelines.
 - Quoting is basic: no escape sequences inside quotes.

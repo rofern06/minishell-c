@@ -5,7 +5,8 @@
  *   - prints a prompt and reads a line with getline()
  *   - splits the line into commands separated by pipes (|)
  *   - parses arguments, honouring simple 'single' and "double" quotes
- *   - builtins: cd, pwd, echo, help, exit (run in the shell process)
+ *   - builtins: cd, pwd, echo, help, history, exit
+ *   - in-memory history: `history` lists it, `!!` repeats the last line
  *   - external commands run with fork() + execvp() + waitpid()
  *   - redirections:  > file   (stdout to file)   and   < file (stdin from file)
  *
@@ -25,6 +26,20 @@
 
 #define MAX_COMMANDS 16   /* max commands in one pipeline  */
 #define MAX_ARGS     64   /* max arguments per command     */
+#define MAX_HISTORY  100  /* lines kept in memory          */
+
+static char *history[MAX_HISTORY];
+static int history_count = 0;
+
+static void history_add(const char *line)
+{
+    if (history_count == MAX_HISTORY) {
+        free(history[0]);
+        memmove(history, history + 1, (MAX_HISTORY - 1) * sizeof *history);
+        history_count--;
+    }
+    history[history_count++] = strdup(line);
+}
 
 /* One simple command: its argument vector plus optional redirections. */
 typedef struct {
@@ -169,9 +184,15 @@ static int run_builtin(Command *cmd, int *should_exit)
                "  cd [dir]     change directory (default: $HOME)\n"
                "  pwd          print the working directory\n"
                "  echo [-n]..  print arguments (-n: no trailing newline)\n"
+               "  history      list previous commands (!! repeats last)\n"
                "  help         show this list\n"
                "  exit         leave the shell\n"
                "Anything else runs as an external command via PATH.\n");
+        return 1;
+    }
+    if (strcmp(cmd->argv[0], "history") == 0) {
+        for (int i = 0; i < history_count; i++)
+            printf("%4d  %s\n", i + 1, history[i]);
         return 1;
     }
     if (strcmp(cmd->argv[0], "pwd") == 0) {
@@ -281,6 +302,23 @@ int main(void)
             break; /* EOF (Ctrl-D) */
         }
 
+        /* Record the line (without newline) and expand !! first. */
+        line[strcspn(line, "\n")] = '\0';
+        if (strcmp(line, "!!") == 0) {
+            if (history_count == 0) {
+                fprintf(stderr, "minishell: !!: no previous command\n");
+                continue;
+            }
+            char *expanded = strdup(history[history_count - 1]);
+            if (isatty(STDIN_FILENO))
+                printf("%s\n", expanded);
+            free(line);
+            line = expanded;
+            cap = strlen(line) + 1;
+        }
+        if (line[0] != '\0')
+            history_add(line);
+
         char *tokens[MAX_COMMANDS * (MAX_ARGS + 2)];
         int ntokens = tokenize(line, tokens,
                                (int)(sizeof tokens / sizeof tokens[0]));
@@ -311,6 +349,7 @@ int main(void)
             const char *name = cmds[0].argv[0];
             is_builtin = strcmp(name, "cd") == 0 || strcmp(name, "pwd") == 0 ||
                          strcmp(name, "echo") == 0 || strcmp(name, "help") == 0 ||
+                         strcmp(name, "history") == 0 ||
                          strcmp(name, "exit") == 0;
             if (is_builtin && (cmds[0].in_file || cmds[0].out_file)) {
                 fflush(stdout);
@@ -320,8 +359,10 @@ int main(void)
                     is_builtin = -1; /* error already reported */
             }
         }
-        if (is_builtin == 1)
+        if (is_builtin == 1) {
             run_builtin(&cmds[0], &should_exit);
+            fflush(stdout); /* keep builtin output in order vs children */
+        }
         if (saved_in != -1 || saved_out != -1) {
             fflush(stdout);
             if (saved_in != -1) { dup2(saved_in, STDIN_FILENO); close(saved_in); }
@@ -340,6 +381,8 @@ int main(void)
             free(tokens[i]);
     }
 
+    for (int i = 0; i < history_count; i++)
+        free(history[i]);
     free(line);
     return 0;
 }
