@@ -9,7 +9,7 @@ parsing it, and running programs with `fork`, `execvp` and `waitpid`.
 - Prompt and line reading with `getline()` (works interactively and with
   piped input).
 - Argument parsing with basic `'single'` and `"double"` quotes.
-- Builtins: `cd`, `pwd`, `exit`.
+- Builtins: `cd`, `pwd`, `echo` (with `-n`), `help`, `exit`.
 - External commands found through `PATH` (`execvp`).
 - Pipelines: `cmd1 | cmd2 | cmd3`.
 - Redirections: `cmd > file` and `cmd < file` (they also work glued to a
@@ -35,6 +35,12 @@ minishell$ echo inside > out.txt
 minishell$ cat < out.txt
 inside
 minishell$ ls | grep .c | wc -l
+minishell$ echo -n "no newline"
+no newlineminishell$ echo
+minishell$ help
+Builtins:
+  cd [dir]     change directory (default: $HOME)
+  ...
 minishell$ cd /tmp
 minishell$ pwd
 /tmp

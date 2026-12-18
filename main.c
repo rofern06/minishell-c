@@ -5,7 +5,7 @@
  *   - prints a prompt and reads a line with getline()
  *   - splits the line into commands separated by pipes (|)
  *   - parses arguments, honouring simple 'single' and "double" quotes
- *   - builtins: cd, pwd, exit (they must run in the shell process itself)
+ *   - builtins: cd, pwd, echo, help, exit (run in the shell process)
  *   - external commands run with fork() + execvp() + waitpid()
  *   - redirections:  > file   (stdout to file)   and   < file (stdin from file)
  *
@@ -147,6 +147,33 @@ static int run_builtin(Command *cmd, int *should_exit)
             perror("cd");
         return 1;
     }
+    if (strcmp(cmd->argv[0], "echo") == 0) {
+        int start = 1;
+        int newline = 1;
+        if (cmd->argc > 1 && strcmp(cmd->argv[1], "-n") == 0) {
+            newline = 0;
+            start = 2;
+        }
+        for (int i = start; i < cmd->argc; i++) {
+            if (i > start)
+                putchar(' ');
+            fputs(cmd->argv[i], stdout);
+        }
+        if (newline)
+            putchar('\n');
+        fflush(stdout);
+        return 1;
+    }
+    if (strcmp(cmd->argv[0], "help") == 0) {
+        printf("Builtins:\n"
+               "  cd [dir]     change directory (default: $HOME)\n"
+               "  pwd          print the working directory\n"
+               "  echo [-n]..  print arguments (-n: no trailing newline)\n"
+               "  help         show this list\n"
+               "  exit         leave the shell\n"
+               "Anything else runs as an external command via PATH.\n");
+        return 1;
+    }
     if (strcmp(cmd->argv[0], "pwd") == 0) {
         char cwd[4096];
         if (getcwd(cwd, sizeof cwd) != NULL)
@@ -275,8 +302,32 @@ int main(void)
 
         int should_exit = 0;
         /* A lone builtin runs here; builtins inside a pipeline are not
-         * supported and would be looked up as external commands. */
-        if (ncmd == 1 && run_builtin(&cmds[0], &should_exit)) {
+         * supported and would be looked up as external commands.
+         * Redirections are applied by temporarily swapping fds 0/1. */
+        int saved_in = -1, saved_out = -1;
+        int is_builtin = 0;
+        if (ncmd == 1) {
+            /* Peek: only divert fds if it really is a builtin. */
+            const char *name = cmds[0].argv[0];
+            is_builtin = strcmp(name, "cd") == 0 || strcmp(name, "pwd") == 0 ||
+                         strcmp(name, "echo") == 0 || strcmp(name, "help") == 0 ||
+                         strcmp(name, "exit") == 0;
+            if (is_builtin && (cmds[0].in_file || cmds[0].out_file)) {
+                fflush(stdout);
+                saved_in = dup(STDIN_FILENO);
+                saved_out = dup(STDOUT_FILENO);
+                if (apply_redirections(&cmds[0]) < 0)
+                    is_builtin = -1; /* error already reported */
+            }
+        }
+        if (is_builtin == 1)
+            run_builtin(&cmds[0], &should_exit);
+        if (saved_in != -1 || saved_out != -1) {
+            fflush(stdout);
+            if (saved_in != -1) { dup2(saved_in, STDIN_FILENO); close(saved_in); }
+            if (saved_out != -1) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
+        }
+        if (is_builtin != 0) {
             for (int i = 0; i < ntokens; i++)
                 free(tokens[i]);
             if (should_exit)
